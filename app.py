@@ -74,18 +74,41 @@ st.divider()
 # =============================================================
 # Step 1: 参考画像
 # =============================================================
-st.subheader("Step 1: 参考にするPU画像をアップロード")
-st.caption("過去に使ったPU/離脱防止バナーなど、デザインを真似したい画像を1枚。")
+st.subheader("Step 1: 参考にするPU画像を読み込み")
+st.caption("過去に使ったPU/離脱防止バナーなど、デザインを真似したい画像を1枚。"
+           "ファイル選択・ドラッグ&ドロップ・クリップボード貼り付け（Cmd/Ctrl+V）のどれでもOK。")
 
-ref_file = st.file_uploader(
-    "参考画像（1枚）",
-    type=["jpg", "jpeg", "png"],
-    accept_multiple_files=False,
-    key="ref_uploader",
-)
 ref_image = None
-if ref_file:
-    ref_image = Image.open(ref_file).convert("RGB")
+
+up_col, paste_col = st.columns([2, 1])
+
+with up_col:
+    st.markdown("**A. ファイル選択 / ドラッグ&ドロップ**")
+    ref_file = st.file_uploader(
+        "ここに画像をドラッグ&ドロップ、またはクリックして選択",
+        type=["jpg", "jpeg", "png", "webp"],
+        accept_multiple_files=False,
+        key="ref_uploader",
+        label_visibility="collapsed",
+    )
+    if ref_file:
+        ref_image = Image.open(ref_file).convert("RGB")
+
+with paste_col:
+    st.markdown("**B. コピペ貼り付け**")
+    try:
+        from streamlit_paste_button import paste_image_button
+        paste_result = paste_image_button(
+            label="📋 クリップボードから貼り付け",
+            key="paste_btn",
+            errors="ignore",
+        )
+        if paste_result is not None and getattr(paste_result, "image_data", None) is not None:
+            ref_image = paste_result.image_data.convert("RGB")
+    except Exception:
+        st.caption("（貼り付けボタンの読み込みに失敗。ファイル選択を使ってください）")
+
+if ref_image is not None:
     st.image(ref_image, caption="この参考画像のデザインを踏襲します", width=300)
 
 # =============================================================
@@ -216,13 +239,45 @@ LINE誘導の離脱防止ポップアップ（診断PU）バナーを作成し�
 if st.session_state.pu_results:
     st.divider()
     st.subheader("生成結果")
+    st.caption("気になる箇所があれば、各画像の下の「修正指示」で出し直せます。")
+
     for i, img in enumerate(st.session_state.pu_results):
-        st.image(img, caption=f"バリエーション {i+1}（{img.size[0]}×{img.size[1]}px）", use_container_width=True)
-        st.download_button(
-            f"バリエーション{i+1} をダウンロード",
-            data=image_to_bytes(img),
-            file_name=f"pu_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}_{i+1}.png",
-            mime="image/png",
-            key=f"dl_{i}",
-            use_container_width=True,
-        )
+        img_col, ctrl_col = st.columns([1, 1])
+        with img_col:
+            st.image(img, caption=f"バリエーション {i+1}（{img.size[0]}×{img.size[1]}px）", use_container_width=True)
+            st.download_button(
+                f"⬇️ バリエーション{i+1} をダウンロード",
+                data=image_to_bytes(img),
+                file_name=f"pu_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}_{i+1}.png",
+                mime="image/png",
+                key=f"dl_{i}",
+                use_container_width=True,
+            )
+        with ctrl_col:
+            st.markdown("**✏️ 指示を加えて再生成**")
+            refine_text = st.text_area(
+                "修正指示",
+                placeholder="例:\n・はいボタンをもっと大きく\n・メインコピーの文字をさらに大きく\n・女性の表情を笑顔に\n・薬のパッケージを箱だけに",
+                height=120,
+                key=f"refine_text_{i}",
+                label_visibility="collapsed",
+            )
+            if st.button("🔄 この指示で再生成", key=f"refine_btn_{i}", disabled=not refine_text.strip(), use_container_width=True):
+                with st.spinner("再生成中..."):
+                    try:
+                        client = OpenAIImageClient(api_key=st.session_state.openai_api_key)
+                        instruction = (
+                            "この画像を以下の指示に従って修正してください。\n"
+                            "レイアウト・配色・フォント・テイスト・指示されていない要素はすべて維持し、"
+                            "指示された箇所だけを変更すること。元の文字は変えない（指示で文字変更を求められた場合のみ変える）。\n\n"
+                            f"【修正指示】\n{refine_text.strip()}"
+                        )
+                        new_img, _ = client.refine_image(current_image=img, instruction=instruction)
+                        if new_img:
+                            st.session_state.pu_results[i] = resize_to_target(new_img, img.size[0], img.size[1])
+                            st.rerun()
+                        else:
+                            st.error("再生成に失敗しました。指示を変えて再試行してください。")
+                    except Exception as e:
+                        st.error(f"再生成エラー: {e}")
+        st.divider()
